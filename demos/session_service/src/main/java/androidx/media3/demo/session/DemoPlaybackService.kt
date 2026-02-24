@@ -23,6 +23,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -49,6 +51,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
+
+
+val handlerThread = HandlerThread("player").apply {
+    start()
+}
+
+private val playerHandler: Handler by lazy {
+    Handler(handlerThread.looper)
+}
+
+fun <R> onPlayer(action: () -> R){
+    playerHandler.post { action() }
+}
+
 
 open class DemoPlaybackService : MediaLibraryService() {
 
@@ -134,6 +150,7 @@ open class DemoPlaybackService : MediaLibraryService() {
     super.onCreate()
     initializeSessionAndPlayer()
     setListener(MediaSessionServiceListener())
+      setForegroundServiceTimeoutMs(5_000)
   }
 
   override fun onGetSession(controllerInfo: ControllerInfo): MediaLibrarySession {
@@ -144,11 +161,13 @@ open class DemoPlaybackService : MediaLibraryService() {
   // MediaSessionService.clearListener
   @OptIn(UnstableApi::class)
   override fun onDestroy() {
-    getBackStackedActivity()?.let { mediaLibrarySession.setSessionActivity(it) }
-    mediaLibrarySession.release()
-    mediaLibrarySession.player.release()
-    clearListener()
-    super.onDestroy()
+      getBackStackedActivity()?.let { mediaLibrarySession.setSessionActivity(it) }
+      mediaLibrarySession.release()
+      onPlayer {
+          mediaLibrarySession.player.release()
+      }
+      clearListener()
+      super.onDestroy()
   }
 
   @OptIn(UnstableApi::class) // Player.listen
@@ -170,7 +189,10 @@ open class DemoPlaybackService : MediaLibraryService() {
     // TODO: b/466098427 - Use scope tied to the lifecycle of DemoPlaybackService instead.
     CoroutineScope(Dispatchers.Unconfined).launch {
       player.listenTo(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) {
-        mediaLibrarySession.setCustomShuffleModeButton()
+          playerHandler.postDelayed({
+              player.playWhenReady = !player.playWhenReady
+          }, 10_000)
+//        mediaLibrarySession.setCustomShuffleModeButton()
       }
     }
   }
@@ -180,16 +202,18 @@ open class DemoPlaybackService : MediaLibraryService() {
     val exoPlayer =
       ExoPlayer.Builder(this)
         .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ true)
+          .setLooper(handlerThread.looper)
         .build()
     exoPlayer.addAnalyticsListener(EventLogger())
     return CastPlayer.Builder(/* context= */ this).setLocalPlayer(exoPlayer).build()
   }
 
   @OptIn(UnstableApi::class)
-  private fun MediaSession.setCustomShuffleModeButton() =
-    setMediaButtonPreferences(
-      listOf(if (player.shuffleModeEnabled) turnShuffleOffButton else turnShuffleOnButton)
-    )
+  private fun MediaSession.setCustomShuffleModeButton() = onPlayer {
+      setMediaButtonPreferences(
+          listOf(if (player.shuffleModeEnabled) turnShuffleOffButton else turnShuffleOnButton)
+      )
+  }
 
   @OptIn(UnstableApi::class) // BitmapLoader
   private fun storeCurrentMediaItem() {
